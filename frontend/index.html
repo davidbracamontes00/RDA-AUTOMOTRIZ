@@ -1,0 +1,458 @@
+<!-- ========================================================= -->
+<!-- DECLARACIÓN DEL DOCUMENTO -->
+<!-- ========================================================= -->
+
+<!DOCTYPE html>
+
+<html lang="es">
+
+<head>
+
+    <!-- Codificación -->
+    <meta charset="UTF-8">
+
+    <!-- Responsive -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <!-- Compatibilidad -->
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+
+    <!-- Título -->
+    <title>Reporte de Afluencia MG</title>
+
+    <!-- Icono -->
+    <link rel="icon" href="/assets/logo.jpeg">
+
+    <!-- Estilos -->
+    <link rel="stylesheet" href="style.css?v=3">
+</head>
+
+<body>
+
+
+<main class="app"> 
+
+<!-- ========================================================= -->
+<!-- HEADER -->
+<!-- ========================================================= -->
+
+<header class="header">
+
+    <div class="header-logo">
+
+        <img
+            src="/assets/logo.jpeg"
+            alt="MG"
+            id="logo"
+        >
+
+    </div>
+
+    <div class="header-title">
+        <div class="header-version">
+
+            MULTIAGENCIA
+
+        </div>
+
+        <h1>REPORTE DE AFLUENCIA MG</h1>
+
+    </div>
+
+</header>
+
+
+<div class="menu-vistas">
+
+    <button
+        id="btnReporte"
+        class="menu-btn activo"
+        type="button">
+        Reporte de Afluencia
+    </button>
+
+    <button
+        id="btnPerformance"
+        class="menu-btn"
+        type="button"> 
+        Performance
+    </button>
+
+</div>
+
+<div id="vistaReporte"> 
+<!-- ========================================================= -->
+<!-- AGENCIAS -->
+<!-- ========================================================= -->
+
+<section class="agencias">
+
+    <!-- ==================== CHIHUAHUA ==================== -->
+
+    <div class="card" id="agencia_1">
+        <div class="card-body"> 
+
+        <div class="titulo-agencia">
+
+            <input
+                class="nombre-agencia"
+                type="text"
+                id="nombre_agencia_1"
+                value="CHIHUAHUA">
+        </div>
+
+        <div class="gerentes">
+
+            <label>Gerente 1</label>
+            <input type="text" id="gerente_1_1" value="Karina Chavarría">
+
+            <label>Gerente 2</label>
+            <input type="text" id="gerente_1_2" value="Cindy Muñoz">
+
+        </div>
+
+        <div class="archivos" id="archivos_1">
+
+            <div class="archivo">
+                <label>Fuentes</label>
+                <button id="btn_fuentes_1" type="button" >Seleccionar</button>
+                <span id="ok_fuentes_1" >☐</span>
+            </div>
+
+            <div class="archivo">
+                <label>Citas</label>
+                <button id="btn_citas_1" type="button"  >Seleccionar</button>
+                <span id="ok_citas_1" >☐</span>
+            </div>
+
+            <div class="archivo">
+                <label>Demos</label>
+                <button id="btn_demos_1" type="button">Seleccionar</button>
+                <span id="ok_demos_1" >☐</span>
+            </div>
+
+        </div>
+
+        <div class="estado estado-espera" id="estado_1">
+
+            Esperando archivos
+
+        </div>
+        
+        </div>
+
+    </div>
+
+
+    <!-- ==================== JUÁREZ ==================== -->
+
+    <div class="card"  id="agencia_2">
+        <div class="card-body">
+
+        <div class="titulo-agencia">
+
+            <input
+                class="nombre-agencia"
+                type="text"
+                id="nombre_agencia_2"
+                value="JUAREZ">
+
+        </div>
+
+        <div class="gerentes">
+
+            <label>Gerente</label>
+            <input type="text" id="gerente_2_1" value="Alejandra Mota">
+
+        </div>
+
+        <div class="archivos" id="archivos_2">
+
+            <div class="archivo">
+                <label>Fuentes</label>
+                <button id="btn_fuentes_2" type="button" >Seleccionar</button>
+                <span id="ok_fuentes_2">☐</span>
+            </div>
+
+            <div class="archivo">
+                <label>Citas</label>
+                <button id="btn_citas_2" type="button">Seleccionar</button>
+                <span id="ok_citas_2" >☐</span>
+            </div>
+
+            <div class="archivo">
+                <label>Demos</label>
+                <button id="btn_demos_2" type="button">Seleccionar</button>
+                <span id="ok_demos_2" >☐</span>
+            </div>
+
+        </div>
+
+      <div class="estado estado-espera" id="estado_2">
+
+            Esperando archivos
+
+        </div>
+
+        </div>
+
+    </div>
+
+
+    <!-- ==================== DELICIAS ==================== -->
+
+    <div class="card" id="agencia_3">
+        <div class="card-body">
+
+        <div class="titulo-agencia">
+
+            <input
+                class="nombre-agencia"
+                type="text"
+                id="nombre_agencia_3"
+                value="DELICIAS">
+        </div>
+
+        <div class="gerentes">
+
+            <label>Gerente</label>
+            <input type="text" id="gerente_3_1" value="Karina Montes">
+
+        </div>
+
+        <div class="archivos" id="archivos_3">
+
+            <div class="archivo">
+                <label>Fuentes</label>
+                <button id="btn_fuentes_3" type="button">Seleccionar</button>
+                <span id="ok_fuentes_3">☐</span>
+            </div>
+
+            <div class="archivo">
+                <label>Citas</label>
+                <button id="btn_citas_3" type="button">Seleccionar</button>
+                <span id="ok_citas_3" >☐</span>
+            </div>
+
+            <div class="archivo">
+                <label>Demos</label>
+                <button id="btn_demos_3" type="button">Seleccionar</button>
+                <span id="ok_demos_3" >☐</span>
+            </div>
+
+        </div>
+
+        <div class="estado estado-espera" id="estado_3">
+
+            Esperando archivos
+
+        </div>
+
+        </div>
+
+    </div>
+
+</section>
+
+
+<!-- ========================================================= -->
+<!-- BLOQUE 4 - ACCIONES -->
+<!-- ========================================================= -->
+
+<section class="acciones">
+
+    <div class="contenedor-botones">
+
+        <button
+            class="boton-principal"
+            id="btn_procesar"
+            type="button"> 
+            Procesar Información
+
+        </button>
+
+        <button
+            class="boton-secundario"
+            id="btn_descargar"
+            type="button">
+
+            Descargar Excel
+
+        </button>
+
+        <button
+            class="boton-secundario"
+            id="btn_reiniciar"
+            type="button"> 
+            Reiniciar
+
+        </button>
+
+    </div>
+
+<!-- ========================================================= -->
+<!-- PANEL DE PROGRESO -->
+<!-- ========================================================= -->
+
+<div class="contenedor-progreso">
+
+    <div class="progreso-header">
+
+        <h3>Estado del Proceso</h3>
+
+        <span id="porcentaje_progreso">
+
+            0%
+
+        </span>
+
+    </div>
+
+
+    <div class="carretera">
+
+        <div class="linea-carretera"></div>
+
+        <div id="carrito">
+
+            🚗
+
+        </div>
+
+        <div class="meta">
+
+            🏁
+
+        </div>
+
+    </div>
+
+
+        <div class="informacion-proceso">
+
+            <div class="info-item">
+
+                <span class="titulo-info">
+
+                    Agencia
+
+                </span>
+
+                <span id="agencia_actual">
+
+                    Esperando...
+
+                </span>
+
+            </div>
+
+            <div class="info-item">
+
+                <span class="titulo-info">
+
+                    Archivo
+
+                </span>
+
+                <span id="accion_actual">
+
+                    Seleccione los archivos
+
+                </span>
+
+            </div>
+
+            <div class="info-item">
+
+                <span class="titulo-info">
+
+                    Progreso
+
+                </span>
+
+                <span id="contador_archivos">
+
+                    0 / 0 archivos
+
+                </span>
+
+            </div>
+
+        </div>
+
+    </div>
+
+</div>
+
+
+
+<!-- ========================================================= -->
+<!-- BLOQUE 5 - RESULTADOS -->
+<!-- ========================================================= -->
+
+<section class="resultados">
+
+    <div class="titulo-seccion">
+
+        <h2>Resumen General</h2>
+
+    </div>
+
+
+    <div
+        id="dashboard"
+        class="contenedor-resultados">
+
+<!-- la tabla se genera en app.js -->
+    </div>
+
+    
+</section>
+
+</div> <!-- vistaReporte -->
+
+<div id="vistaPerformance" class="vista-oculta">
+
+    <section class="performance">
+
+        <div class="titulo-seccion">
+
+            <h1>Dashboard de Performance</h1>
+
+            <p>
+
+                Indicadores de desempeño por asesor.
+
+            </p>
+
+        </div>
+
+        <p class="performance-help">Carga únicamente el reporte de cada agencia. La tabla se detecta desde la celda B6.</p>
+
+        <div class="performance-upload-grid">
+            <button class="performance-upload" id="performance_file_1" type="button">Subir Performance<br><strong>CHIHUAHUA</strong><span>Sin archivo</span></button>
+            <button class="performance-upload" id="performance_file_2" type="button">Subir Performance<br><strong>JUÁREZ</strong><span>Sin archivo</span></button>
+            <button class="performance-upload" id="performance_file_3" type="button">Subir Performance<br><strong>DELICIAS</strong><span>Sin archivo</span></button>
+        </div>
+        <div class="performance-actions"><button id="btnProcesarPerformance" type="button" disabled>Generar tablero de Performance</button></div>
+        <div id="performanceStatus" class="performance-status" aria-live="polite"></div>
+        <div id="performanceDashboard"></div>
+
+</section>
+
+</div>
+
+<!-- ========================================================= -->
+<!-- BLOQUE 6 - SCRIPTS                                        -->
+<!-- ========================================================= -->
+<script src="state.js"></script>
+<script src="ui.js"></script>
+<script src="dispatcher.js"></script>
+<script src="service.js"></script>
+<script src="performance.js"></script>
+<script src="app.js"></script>
+
+</main>
+</body>
+
+</html>
