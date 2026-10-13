@@ -1,4 +1,4 @@
-# RDA Sales
+# RDA Sales u
 
 Aplicación FastAPI para procesar reportes Excel de afluencia y Performance. La lógica de clasificación y cálculo existente se conserva. Cada ejecución de afluencia guarda un reporte independiente, y la URL de descarga de la respuesta apunta únicamente a ese reporte.
 
