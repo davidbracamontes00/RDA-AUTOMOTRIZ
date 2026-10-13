@@ -835,9 +835,22 @@ const ApiClient = (() => {
 
         if (!response.ok) {
 
+            let message = `Error HTTP ${response.status}`;
+
+            try {
+
+                const payload = await response.json();
+                message = payload.detail || payload.message || message;
+
+            } catch (_) {
+
+                // Conserva el mensaje HTTP genérico cuando la respuesta no es JSON.
+
+            }
+
             throw new Error(
 
-                `Error HTTP ${response.status}`
+                message
 
             );
 
@@ -994,8 +1007,8 @@ const ProcessHandler = (() => {
             if (result.excel_ready) {
 
                 State.setExcel(
-                    API_ENDPOINTS.DOWNLOAD,
-                    "reporte_afluencia_mg.xlsx"
+                    result.download_url,
+                    result.download_url.split("/").pop()
                 );
 
             }

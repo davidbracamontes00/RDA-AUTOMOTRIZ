@@ -34,7 +34,13 @@ const Performance = (() => {
 
     function badge(level) {
         const css = level === "Buen performance" ? "good" : level === "En riesgo" ? "risk" : "follow";
-        return `<span class="performance-badge ${css}">${level}</span>`;
+        return `<span class="performance-badge ${css}">${escapeHtml(level)}</span>`;
+    }
+
+    function escapeHtml(value) {
+        return String(value ?? "").replace(/[&<>"']/g, character => ({
+            "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+        })[character]);
     }
 
     function render(data) {
@@ -52,7 +58,7 @@ const Performance = (() => {
             <div class="performance-table-wrap"><table class="performance-table">
                 <thead><tr><th>Agencia</th><th>Asesor</th><th>Leads</th><th>Citas asistidas</th><th>Demos asistidas</th><th>Créditos OK</th><th>Apartados</th><th>Tomas</th><th>Ventas mes</th><th>Puntaje</th><th>Segmentación</th></tr></thead>
                 <tbody>${data.rows.map(row => `<tr class="row-${row.nivel === "Buen performance" ? "good" : row.nivel === "En riesgo" ? "risk" : "follow"}">
-                    <td>${row.agencia}</td><td>${row.usuario}</td><td>${row.leads}</td><td>${row.citas_asistidas}</td><td>${row.demos_asistidas}</td><td>${row.creditos_ok}</td><td>${row.apartados}</td><td>${row.toma}</td><td>${row.ventas_mes}</td><td><strong>${row.puntaje}</strong></td><td>${badge(row.nivel)}</td>
+                    <td>${escapeHtml(row.agencia)}</td><td>${escapeHtml(row.usuario)}</td><td>${escapeHtml(row.leads)}</td><td>${escapeHtml(row.citas_asistidas)}</td><td>${escapeHtml(row.demos_asistidas)}</td><td>${escapeHtml(row.creditos_ok)}</td><td>${escapeHtml(row.apartados)}</td><td>${escapeHtml(row.toma)}</td><td>${escapeHtml(row.ventas_mes)}</td><td><strong>${escapeHtml(row.puntaje)}</strong></td><td>${badge(row.nivel)}</td>
                 </tr>`).join("")}</tbody>
             </table></div>`;
     }
