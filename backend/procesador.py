@@ -48,7 +48,7 @@ FUENTE_CAMPANA = "Campaña"
 # COLUMNAS DEL ARCHIVO DE CITAS
 # ==========================================================
 
-CITA_APV = "Asesor"
+CITA_APV = "Asesor Vendedor"
 
 CITA_ESTATUS = "Estatus"
 
@@ -74,32 +74,77 @@ HEADER_DEMOS = 4
 
 
 # ==========================================================
-# PREFIJOS DE GERENTES
-# ==========================================================
-
-PREFIJO_CINDY = "C"
-
-PREFIJO_KARINA = "K"
-
-
-# ==========================================================
 # LECTURA DE DOCUMENTOS
 # ==========================================================
+
+def _clave_encabezado(valor: object) -> str:
+    """Compara encabezados ignorando acentos, espacios y mojibake común."""
+    texto = unicodedata.normalize("NFKD", str(valor)).encode("ascii", "ignore").decode("ascii")
+    return "".join(caracter for caracter in texto.upper() if caracter.isalnum())
+
+
+def _adaptar_encabezados(dataframe: pd.DataFrame, tipo: str) -> pd.DataFrame:
+    """Crea los nombres internos esperados a partir de los encabezados exportados."""
+    if dataframe.empty and not len(dataframe.columns):
+        return dataframe
+
+    claves = [_clave_encabezado(columna.split(".")[0]) for columna in dataframe.columns]
+    posiciones = {}
+    for indice, clave in enumerate(claves):
+        posiciones.setdefault(clave, []).append(indice)
+
+    def copiar_columna(destino: str, alias: tuple[str, ...], *, desde: int = 0) -> bool:
+        for alias_key in alias:
+            opciones = [pos for pos in posiciones.get(alias_key, []) if pos >= desde]
+            if opciones:
+                dataframe[destino] = dataframe.iloc[:, opciones[0]]
+                return True
+        return False
+
+    if tipo == TIPO_FUENTES:
+        # En el export actual aparecen primero bloques repetidos de DEMOS. La tabla
+        # de Leads es el último bloque que contiene Asesor, Fuente y Origen juntos.
+        tripletas = [
+            (asesor, fuente, origen)
+            for asesor in posiciones.get("ASESOR", [])
+            for fuente in posiciones.get("FUENTE", [])
+            for origen in posiciones.get("ORIGEN", [])
+            if asesor < fuente < origen
+        ]
+        if tripletas:
+            asesor, fuente, origen = max(tripletas, key=lambda tripleta: (tripleta[1], tripleta[0]))
+            dataframe[FUENTE_APV] = dataframe.iloc[:, asesor]
+            dataframe[FUENTE_FUENTE] = dataframe.iloc[:, fuente]
+            dataframe[FUENTE_ORIGEN] = dataframe.iloc[:, origen]
+        else:
+            copiar_columna(FUENTE_APV, ("ASESOR",))
+            copiar_columna(FUENTE_FUENTE, ("FUENTE",))
+            copiar_columna(FUENTE_ORIGEN, ("ORIGEN",))
+        copiar_columna(FUENTE_CAMPANA, ("CAMPANA", "SUBCAMPANA"))
+    elif tipo == TIPO_CITAS:
+        # Asesor Vendedor atribuye la cita al APV que alimenta los indicadores.
+        # Se conserva Asesor Cita como compatibilidad si el export no trae vendedor.
+        copiar_columna(CITA_APV, ("ASESORVENDEDOR", "ASESORCITA", "ASESOR"))
+        copiar_columna(CITA_ESTATUS, ("ESTATUS",))
+    elif tipo == TIPO_DEMOS:
+        copiar_columna(DEMO_APV, ("ASESOR",))
+        copiar_columna(DEMO_ESTATUS, ("ESTATUS",))
+
+    return dataframe
 
 def _leer_documento(
     archivo,
     agency_id: int,
     agencia: str,
-    header: int
+    header: int,
+    tipo: str,
 ) -> pd.DataFrame:
     
     if archivo is None:
         return pd.DataFrame()
 
-    dataframe = pd.read_excel(
-        archivo.file,
-        header=header
-    )
+    dataframe = pd.read_excel(archivo.file, header=header)
+    dataframe = _adaptar_encabezados(dataframe, tipo=tipo)
 
     dataframe[COL_AGENCY_ID] = agency_id
     dataframe[COL_AGENCIA] = agencia
@@ -126,7 +171,8 @@ def leer_archivos(documentos: list) -> dict:
             archivo=documento[ARCHIVO_FUENTES],
             agency_id=documento["agency_id"],
             agencia=documento["agencia"],
-            header=HEADER_FUENTES
+            header=HEADER_FUENTES,
+            tipo=TIPO_FUENTES,
         )
 
         if not df.empty:
@@ -136,7 +182,8 @@ def leer_archivos(documentos: list) -> dict:
             archivo=documento[ARCHIVO_CITAS],
             agency_id=documento["agency_id"],
             agencia=documento["agencia"],
-            header=HEADER_CITAS
+            header=HEADER_CITAS,
+            tipo=TIPO_CITAS,
         )
 
         if not df.empty:
@@ -146,7 +193,8 @@ def leer_archivos(documentos: list) -> dict:
             archivo=documento[ARCHIVO_DEMOS],
             agency_id=documento["agency_id"],
             agencia=documento["agencia"],
-            header=HEADER_DEMOS
+            header=HEADER_DEMOS,
+            tipo=TIPO_DEMOS,
         )
 
         if not df.empty:
@@ -210,26 +258,21 @@ def _normalizar_clave_apv(texto: str) -> str:
 def _obtener_gerente(
     apv: str,
     agency_id: int,
-    gerentes: dict[int, list[str]]
+    gerentes: dict[int, list[dict[str, str]]]
 ) -> str:
 
     apv = str(apv).strip().upper()
+    gerentes_agencia = gerentes.get(agency_id, [])
 
-    if agency_id == 1:
+    # Una sola persona configurada como gerente administra toda la agencia;
+    # la inicial solo se necesita para distinguir entre varios gerentes.
+    if len(gerentes_agencia) == 1:
+        return gerentes_agencia[0]["nombre"]
 
-        if apv.startswith(PREFIJO_KARINA):
-            return gerentes[1][0]
-
-        if apv.startswith(PREFIJO_CINDY):
-            return gerentes[1][1]
-
-    elif agency_id == 2:
-
-        return gerentes[2][0]
-
-    elif agency_id == 3:
-
-        return gerentes[3][0]
+    for gerente in gerentes_agencia:
+        inicial = gerente["inicial"].strip().upper()
+        if apv.startswith(inicial):
+            return gerente["nombre"]
 
     return ""
 
@@ -237,7 +280,7 @@ def _obtener_gerente(
 # CATÁLOGO APV
 # ==========================================================
 
-def construir_catalogo_apv(datos: dict, gerentes: dict[int, list[str]]) -> dict:
+def construir_catalogo_apv(datos: dict, gerentes: dict[int, list[dict[str, str]]]) -> dict:
 
     citas = datos[TIPO_CITAS].copy()
     fuentes = datos[TIPO_FUENTES].copy()

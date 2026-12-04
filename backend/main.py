@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import json
 import os
 import re
 import time
@@ -22,9 +23,9 @@ from backend.procesador import (
     procesar_performance,
 )
 
-APP_NAME = "Reporte de Afluencia MG"
+APP_NAME = "Centro de Reportes"
 APP_VERSION = "5.0"
-APP_DESCRIPTION = "Backend del Reporte de Afluencia MG"
+APP_DESCRIPTION = "Backend de reportes de afluencia y performance"
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 BACKEND_DIR = ROOT_DIR / "backend"
@@ -34,7 +35,10 @@ TEMPLATES_DIR = ROOT_DIR / "templates"
 OUTPUT_DIR = Path(os.environ.get("RDA_REPORTS_DIR", ROOT_DIR / "output" / "reportes")).expanduser().resolve()
 LOG_DIR = Path(os.environ.get("RDA_LOG_DIR", ROOT_DIR / "logs")).expanduser().resolve()
 MAX_UPLOAD_MB = int(os.environ.get("RDA_MAX_UPLOAD_MB", "25"))
-MAX_REQUEST_BYTES = MAX_UPLOAD_MB * 1024 * 1024 * 4 + 2 * 1024 * 1024
+MAX_AGENCIES_PER_REQUEST = 12
+MAX_MANAGERS_PER_AGENCY = 20
+MAX_TOTAL_UPLOAD_MB = MAX_UPLOAD_MB * 3 * MAX_AGENCIES_PER_REQUEST
+MAX_REQUEST_BYTES = MAX_TOTAL_UPLOAD_MB * 1024 * 1024 + 2 * 1024 * 1024
 
 for directory in (OUTPUT_DIR, LOG_DIR):
     directory.mkdir(parents=True, exist_ok=True)
@@ -51,6 +55,63 @@ if not logger.handlers:
 app = FastAPI(title=APP_NAME, version=APP_VERSION, description=APP_DESCRIPTION)
 
 
+class RequestBodyLimitMiddleware:
+    """Aplica un límite al cuerpo en streaming aunque falte Content-Length."""
+
+    def __init__(self, app, max_bytes: int, max_total_mb: int):
+        self.app = app
+        self.max_bytes = max_bytes
+        self.max_total_mb = max_total_mb
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not (
+            scope.get("method") == "POST"
+            and scope.get("path") in {"/process", "/performance/process"}
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        received_bytes = 0
+        oversized = False
+
+        async def limited_receive():
+            nonlocal received_bytes, oversized
+            message = await receive()
+            if message["type"] == "http.request":
+                received_bytes += len(message.get("body", b""))
+                if received_bytes > self.max_bytes:
+                    oversized = True
+                    # Detiene el análisis multipart en cuanto se excede el límite.
+                    return {"type": "http.disconnect"}
+            return message
+
+        async def guarded_send(message):
+            # La aplicación puede producir una respuesta de error al detectar la
+            # desconexión; se sustituye abajo por la respuesta 413 consistente.
+            if not oversized:
+                await send(message)
+
+        try:
+            await self.app(scope, limited_receive, guarded_send)
+        except Exception:
+            if not oversized:
+                raise
+
+        if oversized:
+            body = json.dumps({
+                "success": False,
+                "message": f"El tamaño total de los archivos no puede superar {self.max_total_mb} MB.",
+            }, ensure_ascii=False).encode("utf-8")
+            logger.warning("rejected oversized streamed request bytes=%s", received_bytes)
+            await send({
+                "type": "http.response.start",
+                "status": 413,
+                "headers": [(b"content-type", b"application/json; charset=utf-8"),
+                            (b"content-length", str(len(body)).encode("ascii"))],
+            })
+            await send({"type": "http.response.body", "body": body})
+
+
 @app.middleware("http")
 async def request_logging_and_size_limit(request: Request, call_next):
     request_id = uuid.uuid4().hex[:12]
@@ -61,7 +122,7 @@ async def request_logging_and_size_limit(request: Request, call_next):
         logger.warning("request_id=%s rejected oversized request bytes=%s", request_id, content_length)
         return JSONResponse(
             status_code=413,
-            content={"success": False, "message": f"El tamaño total de los archivos no puede superar {MAX_UPLOAD_MB * 4} MB."},
+            content={"success": False, "message": f"El tamaño total de los archivos no puede superar {MAX_TOTAL_UPLOAD_MB} MB."},
         )
     try:
         response = await call_next(request)
@@ -97,11 +158,11 @@ def _validate_uploads(files: list[UploadFile | None]) -> None:
             stream.seek(0)
             raise HTTPException(status_code=415, detail="El contenido de uno de los archivos no corresponde a su extensión.")
         stream.seek(0)
-    if total_size > MAX_UPLOAD_MB * 4 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail=f"La carga total no puede superar {MAX_UPLOAD_MB * 4} MB.")
+    if total_size > MAX_TOTAL_UPLOAD_MB * 1024 * 1024:
+        raise HTTPException(status_code=413, detail=f"La carga total no puede superar {MAX_TOTAL_UPLOAD_MB} MB.")
 
 
-REPORT_NAME = re.compile(r"reporte_afluencia_mg_(\d{8})_(\d{6})_([a-f0-9]{32})\.xlsx\Z")
+REPORT_NAME = re.compile(r"reporte_afluencia(?:_mg)?_(\d{8})_(\d{6})_([a-f0-9]{32})\.xlsx\Z")
 
 
 def _report_path(year: str, month: str, filename: str) -> Path:
@@ -112,6 +173,69 @@ def _report_path(year: str, month: str, filename: str) -> Path:
     if not target.is_relative_to(OUTPUT_DIR) or not target.is_file():
         raise HTTPException(status_code=404, detail="No se encontró el reporte solicitado.")
     return target
+
+
+def _parse_agencies(form) -> list[dict]:
+    raw_agencies = form.get("agencies")
+    if not isinstance(raw_agencies, str):
+        raise HTTPException(status_code=422, detail="No se recibió la configuración de agencias.")
+
+    try:
+        agencies = json.loads(raw_agencies)
+    except json.JSONDecodeError as error:
+        raise HTTPException(status_code=422, detail="La configuración de agencias no es válida.") from error
+
+    if not isinstance(agencies, list) or not agencies or len(agencies) > MAX_AGENCIES_PER_REQUEST:
+        raise HTTPException(status_code=422, detail=f"Seleccione entre 1 y {MAX_AGENCIES_PER_REQUEST} agencias.")
+
+    documents = []
+    agency_ids = set()
+    for agency in agencies:
+        if not isinstance(agency, dict):
+            raise HTTPException(status_code=422, detail="La configuración de una agencia no es válida.")
+        try:
+            agency_id = int(agency.get("id"))
+        except (TypeError, ValueError) as error:
+            raise HTTPException(status_code=422, detail="El identificador de una agencia no es válido.") from error
+
+        name = str(agency.get("nombre", "")).strip()
+        managers = agency.get("gerentes", [])
+        if agency_id < 1 or agency_id in agency_ids or not name or len(name) > 100:
+            raise HTTPException(status_code=422, detail="Cada agencia debe tener un nombre e identificador únicos.")
+        if not isinstance(managers, list) or len(managers) > MAX_MANAGERS_PER_AGENCY:
+            raise HTTPException(status_code=422, detail="La lista de gerentes no es válida.")
+
+        normalized_managers = []
+        prefixes = set()
+        for manager in managers:
+            if not isinstance(manager, dict):
+                raise HTTPException(status_code=422, detail="La configuración de un gerente no es válida.")
+            manager_name = str(manager.get("nombre", "")).strip()
+            prefix = str(manager.get("inicial", "")).strip().upper()
+            if not manager_name and not prefix:
+                continue
+            if not manager_name or len(manager_name) > 100 or len(prefix) != 1 or not prefix.isalpha() or prefix in prefixes:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Cada gerente requiere nombre e inicial única dentro de su agencia.",
+                )
+            prefixes.add(prefix)
+            normalized_managers.append({"nombre": manager_name, "inicial": prefix})
+
+        agency_ids.add(agency_id)
+        documents.append({"agency_id": agency_id, "agencia": name, "gerentes": normalized_managers})
+
+    return documents
+
+
+def _upload_from_form(form, field_name: str) -> UploadFile | None:
+    value = form.get(field_name)
+    return value if getattr(value, "filename", None) else None
+
+
+def _tiene_carga_completa(archivos: list[UploadFile | None]) -> bool:
+    """Una agencia participa solo cuando tiene sus tres Excel seleccionados."""
+    return bool(archivos) and all(archivo is not None for archivo in archivos)
 
 
 @app.get("/api")
@@ -125,33 +249,42 @@ async def health():
 
 
 @app.post("/process")
-def process(
-    request: Request,
-    fuentes_1: UploadFile | None = File(None), citas_1: UploadFile | None = File(None), demos_1: UploadFile | None = File(None),
-    fuentes_2: UploadFile | None = File(None), citas_2: UploadFile | None = File(None), demos_2: UploadFile | None = File(None),
-    fuentes_3: UploadFile | None = File(None), citas_3: UploadFile | None = File(None), demos_3: UploadFile | None = File(None),
-    agencia_1: str = Form("MG Chihuahua"), agencia_2: str = Form("MG Juárez"), agencia_3: str = Form("MG Delicias"),
-    gerente_1_1: str = Form("Karina Chavarría"), gerente_1_2: str = Form("Cindy Muñoz"),
-    gerente_2_1: str = Form("Alejandra Mota"), gerente_3_1: str = Form("Karina Montes"),
-):
+async def process(request: Request):
     request_id = request.state.request_id
     started = time.perf_counter()
-    uploads = [fuentes_1, citas_1, demos_1, fuentes_2, citas_2, demos_2, fuentes_3, citas_3, demos_3]
     destination: Path | None = None
     logger.info("request_id=%s processing_started kind=afluencia", request_id)
     try:
+        form = await request.form()
+        brand = str(form.get("brand", "mg")).strip().lower()
+        if brand not in {"mg", "jetour"}:
+            raise HTTPException(status_code=422, detail="La marca seleccionada no es válida.")
+        documentos = _parse_agencies(form)
+        uploads = []
+        selected_documents = []
+        for documento in documentos:
+            agency_id = documento["agency_id"]
+            files = {
+                ARCHIVO_FUENTES: _upload_from_form(form, f"fuentes_{agency_id}"),
+                ARCHIVO_CITAS: _upload_from_form(form, f"citas_{agency_id}"),
+                ARCHIVO_DEMOS: _upload_from_form(form, f"demos_{agency_id}"),
+            }
+            selected_files = list(files.values())
+            # Procesar solo agencias con el paquete completo; agencias vacías o
+            # parcialmente cargadas no intervienen en este reporte.
+            if _tiene_carga_completa(selected_files):
+                uploads.extend(selected_files)
+                selected_documents.append({**documento, **files})
+
+        if not selected_documents:
+            raise HTTPException(status_code=422, detail="Seleccione los tres archivos de al menos una agencia.")
         _validate_uploads(uploads)
-        documentos = [
-            {"agency_id": 1, "agencia": agencia_1.strip() or "MG Chihuahua", "gerentes": [gerente_1_1.strip(), gerente_1_2.strip()], ARCHIVO_FUENTES: fuentes_1, ARCHIVO_CITAS: citas_1, ARCHIVO_DEMOS: demos_1},
-            {"agency_id": 2, "agencia": agencia_2.strip() or "MG Juárez", "gerentes": [gerente_2_1.strip()], ARCHIVO_FUENTES: fuentes_2, ARCHIVO_CITAS: citas_2, ARCHIVO_DEMOS: demos_2},
-            {"agency_id": 3, "agencia": agencia_3.strip() or "MG Delicias", "gerentes": [gerente_3_1.strip()], ARCHIVO_FUENTES: fuentes_3, ARCHIVO_CITAS: citas_3, ARCHIVO_DEMOS: demos_3},
-        ]
-        resultado = procesar(documentos)
+        resultado = procesar(selected_documents)
         now = datetime.now()
-        filename = f"reporte_afluencia_mg_{now:%Y%m%d_%H%M%S}_{uuid.uuid4().hex}.xlsx"
+        filename = f"reporte_afluencia_{now:%Y%m%d_%H%M%S}_{uuid.uuid4().hex}.xlsx"
         report_dir = OUTPUT_DIR / f"{now:%Y}" / f"{now:%m}"
         destination = report_dir / filename
-        exportar_excel(resultado["tabla_final"], resultado, destination)
+        exportar_excel(resultado["tabla_final"], resultado, destination, brand=brand)
         logger.info("request_id=%s processing_completed duration_ms=%d report=%s", request_id, int((time.perf_counter() - started) * 1000), filename)
         return {
             "success": True,
@@ -175,21 +308,22 @@ def process(
 
 
 @app.post("/performance/process")
-def process_performance(
-    request: Request,
-    performance_1: UploadFile | None = File(None), performance_2: UploadFile | None = File(None), performance_3: UploadFile | None = File(None),
-    agencia_1: str = Form("CHIHUAHUA"), agencia_2: str = Form("JUÁREZ"), agencia_3: str = Form("DELICIAS"),
-):
+async def process_performance(request: Request):
     request_id = request.state.request_id
     started = time.perf_counter()
     logger.info("request_id=%s processing_started kind=performance", request_id)
     try:
-        _validate_uploads([performance_1, performance_2, performance_3])
-        result = procesar_performance([
-            {"archivo": performance_1, "agencia": agencia_1.strip() or "CHIHUAHUA"},
-            {"archivo": performance_2, "agencia": agencia_2.strip() or "JUÁREZ"},
-            {"archivo": performance_3, "agencia": agencia_3.strip() or "DELICIAS"},
-        ])
+        form = await request.form()
+        agencies = _parse_agencies(form)
+        documents = []
+        for agency in agencies:
+            upload = _upload_from_form(form, f"performance_{agency['agency_id']}")
+            if upload:
+                documents.append({"archivo": upload, "agencia": agency["agencia"]})
+        if not documents:
+            raise HTTPException(status_code=422, detail="Seleccione al menos un archivo de Performance.")
+        _validate_uploads([documento["archivo"] for documento in documents])
+        result = procesar_performance(documents)
         logger.info("request_id=%s processing_completed kind=performance duration_ms=%d", request_id, int((time.perf_counter() - started) * 1000))
         return {"success": True, **result}
     except HTTPException:
@@ -214,9 +348,22 @@ async def info():
     return {"application": APP_NAME, "version": APP_VERSION, "status": "running"}
 
 
+@app.get("/logo.png", include_in_schema=False)
+async def logo():
+    path = ROOT_DIR / "logo.png"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="No se encontró el logo.")
+    return FileResponse(path, media_type="image/png")
+
+
 for required in (BACKEND_DIR, FRONTEND_DIR, ASSETS_DIR, TEMPLATES_DIR):
     if not required.is_dir():
         raise FileNotFoundError(f"No existe un directorio requerido por la aplicación: {required.name}")
 
 app.mount("/assets", StaticFiles(directory=ASSETS_DIR), name="assets")
 app.mount("/", StaticFiles(directory=FRONTEND_DIR, html=True), name="frontend")
+app.add_middleware(
+    RequestBodyLimitMiddleware,
+    max_bytes=MAX_REQUEST_BYTES,
+    max_total_mb=MAX_TOTAL_UPLOAD_MB,
+)
