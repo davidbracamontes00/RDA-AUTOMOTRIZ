@@ -21,8 +21,16 @@ function key(id, type) { return `${state.activeBrandId}:${id}:${type}`; }
 function escapeHtml(value) { return String(value ?? "").replace(/[&<>"']/g, character => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[character]); }
 function setStatus(message, type = "") { elements.processStatus.textContent = message; elements.processStatus.className = `process-status ${type}`; }
 function setProgress(value, step) { elements.progressPanel.hidden = false; elements.progressBar.style.width = `${value}%`; elements.progressValue.textContent = `${value}%`; elements.progressStep.textContent = step; }
-function startProgress() { let value = 12; setProgress(value, "Validando archivos"); progressTimer = window.setInterval(() => { value = Math.min(value + (value < 45 ? 8 : 3), 88); setProgress(value, value < 45 ? "Enviando archivos" : "Procesando información"); }, 900); }
+function startProgress() { let value = 12; setProgress(value, "Enviando solicitud"); progressTimer = window.setInterval(() => { value = Math.min(value + (value < 45 ? 8 : 3), 88); setProgress(value, value < 45 ? "Enviando archivos" : "Esperando turno o procesando información"); }, 900); }
 function finishProgress(success) { window.clearInterval(progressTimer); progressTimer = null; setProgress(100, success ? "Proceso terminado" : "No se pudo terminar el proceso"); }
+function setProcessingControls(disabled) {
+  elements.processButton.disabled = disabled;
+  elements.resetButton.disabled = disabled;
+  elements.addAgencyButton.disabled = disabled;
+  elements.agencyGrid.querySelectorAll("input, button").forEach(control => { control.disabled = disabled; });
+  document.querySelectorAll(".view-tab, #brandNav button").forEach(control => { control.disabled = disabled; });
+  elements.downloadButton.disabled = disabled || !state.downloadUrl;
+}
 function changeAgency(id, callback) { const agency = brand().agencies.find(item => item.id === id); if (agency) { callback(agency); saveBrands(); } }
 
 function render() {
@@ -52,11 +60,27 @@ function validate(agencies) {
 }
 async function processData() {
   const agencies = selectedAgencies(), error = validate(agencies); if (error) return setStatus(error, "error");
-  state.processing = true; elements.processButton.disabled = true; state.downloadUrl = null; setStatus("Procesando archivos…", "working");
+  state.processing = true; state.downloadUrl = null; setProcessingControls(true); setStatus("Solicitud enviada. Puedes dejar esta pestaña abierta mientras se procesa.", "working");
   startProgress();
   const form = new FormData(); form.append("brand", state.activeBrandId); form.append("agencies", JSON.stringify(configPayload(agencies)));
   agencies.forEach(agency => { if (state.view === "afluencia") AGENCY_FILES.forEach(type => { const file = state.files.get(key(agency.id, type)); form.append(`${type}_${agency.id}`, file, file.name); }); else { const file = state.files.get(key(agency.id, "performance")); form.append(`performance_${agency.id}`, file, file.name); } });
-  try { const response = await fetch(state.view === "afluencia" ? "/process" : "/performance/process", { method: "POST", body: form }); const data = await response.json(); if (!response.ok) throw new Error(data.detail || "No fue posible procesar los archivos."); state.downloadUrl = data.download_url || null; showResults(data); finishProgress(true); setStatus(state.view === "afluencia" ? "Reporte generado correctamente." : "Tablero de Performance actualizado.", "success"); } catch (requestError) { finishProgress(false); setStatus(requestError.message, "error"); } finally { state.processing = false; elements.processButton.disabled = false; elements.downloadButton.disabled = !state.downloadUrl; }
+  try {
+    const response = await fetch(state.view === "afluencia" ? "/process" : "/performance/process", { method: "POST", body: form });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const retryAfter = response.headers.get("Retry-After");
+      const requestId = response.headers.get("X-Request-ID");
+      const retryMessage = response.status === 503 && retryAfter ? ` Vuelve a intentar en aproximadamente ${retryAfter} segundos.` : "";
+      const requestMessage = requestId ? ` Folio de solicitud: ${requestId}.` : "";
+      throw new Error(`${data.detail || `No fue posible procesar los archivos (HTTP ${response.status}).`}${retryMessage}${requestMessage}`);
+    }
+    state.downloadUrl = data.download_url || null; showResults(data); finishProgress(true); setStatus(state.view === "afluencia" ? "Reporte generado correctamente." : "Tablero de Performance actualizado.", "success");
+  } catch (requestError) {
+    finishProgress(false);
+    setStatus(requestError instanceof TypeError ? "No se pudo conectar con el servidor. La solicitud no tiene confirmación; revisa la conexión antes de volver a enviarla." : requestError.message, "error");
+  } finally {
+    state.processing = false; setProcessingControls(false);
+  }
 }
 function showResults(data) {
   if (state.view === "performance") { const rows = data.rows || []; elements.results.innerHTML = `<h2>Resultado de Performance</h2>${table(["Agencia","Asesor","Leads","Citas","Demos","Ventas","Puntaje","Nivel"], rows.map(row => [row.agencia,row.usuario,row.leads,row.citas_asistidas,row.demos_asistidas,row.ventas_mes,row.puntaje,row.nivel]))}`; return; }
@@ -66,9 +90,9 @@ function table(headers, rows) { return `<div class="table-wrap"><table><thead><t
 
 elements.brandNav.addEventListener("click", event => { const button = event.target.closest("[data-brand]"); if (!button || state.processing) return; state.activeBrandId = button.dataset.brand; state.files.clear(); state.downloadUrl = null; elements.results.innerHTML = ""; setStatus("Configura la marca seleccionada y carga sus archivos."); render(); });
 elements.agencyGrid.addEventListener("click", event => { const cardElement = event.target.closest("[data-agency]"), action = event.target.closest("[data-action]"); if (!cardElement || !action || state.processing) return; const agencyId = Number(cardElement.dataset.agency); if (action.dataset.action === "file") return openPicker(agencyId, action.dataset.type); if (action.dataset.action === "add-manager") changeAgency(agencyId, agency => agency.gerentes.push({ nombre:"", inicial:"" })); if (action.dataset.action === "remove-manager") changeAgency(agencyId, agency => agency.gerentes.splice(Number(action.closest("[data-manager]").dataset.manager), 1)); if (action.dataset.action === "remove-agency" && brand().agencies.length > 1) { brand().agencies = brand().agencies.filter(agency => agency.id !== agencyId); saveBrands(); } render(); });
-elements.agencyGrid.addEventListener("input", event => { const cardElement = event.target.closest("[data-agency]"); if (!cardElement) return; const agencyId = Number(cardElement.dataset.agency); if (event.target.dataset.field === "agency-name") changeAgency(agencyId, agency => agency.nombre = event.target.value); const managerElement = event.target.closest("[data-manager]"); if (managerElement && event.target.dataset.field) changeAgency(agencyId, agency => agency.gerentes[Number(managerElement.dataset.manager)][event.target.dataset.field === "manager-name" ? "nombre" : "inicial"] = event.target.value); });
+elements.agencyGrid.addEventListener("input", event => { if (state.processing) return; const cardElement = event.target.closest("[data-agency]"); if (!cardElement) return; const agencyId = Number(cardElement.dataset.agency); if (event.target.dataset.field === "agency-name") changeAgency(agencyId, agency => agency.nombre = event.target.value); const managerElement = event.target.closest("[data-manager]"); if (managerElement && event.target.dataset.field) changeAgency(agencyId, agency => agency.gerentes[Number(managerElement.dataset.manager)][event.target.dataset.field === "manager-name" ? "nombre" : "inicial"] = event.target.value); });
 elements.addAgencyButton.addEventListener("click", () => { const agencies = brand().agencies; agencies.push({ id: Math.max(...agencies.map(agency => agency.id), 0) + 1, nombre:"Nueva agencia", gerentes:[] }); saveBrands(); render(); });
 elements.processButton.addEventListener("click", processData); elements.downloadButton.addEventListener("click", () => { if (state.downloadUrl) window.location.assign(state.downloadUrl); });
-elements.resetButton.addEventListener("click", () => { const index = state.brands.findIndex(item => item.id === state.activeBrandId); state.brands[index] = structuredClone(DEFAULT_BRANDS.find(item => item.id === state.activeBrandId)); state.files.clear(); state.downloadUrl = null; elements.results.innerHTML = ""; saveBrands(); setStatus("La marca volvió a su configuración inicial."); render(); });
-document.querySelectorAll(".view-tab").forEach(button => button.addEventListener("click", () => { state.view = button.dataset.view; state.files.clear(); state.downloadUrl = null; elements.results.innerHTML = ""; setStatus("Carga los archivos para la vista seleccionada."); render(); }));
+elements.resetButton.addEventListener("click", () => { if (state.processing) return; const index = state.brands.findIndex(item => item.id === state.activeBrandId); state.brands[index] = structuredClone(DEFAULT_BRANDS.find(item => item.id === state.activeBrandId)); state.files.clear(); state.downloadUrl = null; elements.results.innerHTML = ""; saveBrands(); setStatus("La marca volvió a su configuración inicial."); render(); });
+document.querySelectorAll(".view-tab").forEach(button => button.addEventListener("click", () => { if (state.processing) return; state.view = button.dataset.view; state.files.clear(); state.downloadUrl = null; elements.results.innerHTML = ""; setStatus("Carga los archivos para la vista seleccionada."); render(); }));
 render();

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 import json
 import os
 import re
 import time
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -13,6 +15,7 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from backend.exportar_excel import exportar_excel
 from backend.procesador import (
@@ -39,6 +42,11 @@ MAX_AGENCIES_PER_REQUEST = 12
 MAX_MANAGERS_PER_AGENCY = 20
 MAX_TOTAL_UPLOAD_MB = MAX_UPLOAD_MB * 3 * MAX_AGENCIES_PER_REQUEST
 MAX_REQUEST_BYTES = MAX_TOTAL_UPLOAD_MB * 1024 * 1024 + 2 * 1024 * 1024
+MAX_CONCURRENT_PROCESSES = max(1, int(os.environ.get("RDA_MAX_CONCURRENT_PROCESSES", "2")))
+MAX_QUEUED_PROCESSES = max(0, int(os.environ.get("RDA_MAX_QUEUED_PROCESSES", "10")))
+PROCESS_QUEUE_TIMEOUT_SECONDS = max(1, int(os.environ.get("RDA_PROCESS_QUEUE_TIMEOUT_SECONDS", "180")))
+PROCESSING_SLOTS = asyncio.Semaphore(MAX_CONCURRENT_PROCESSES)
+PROCESS_QUEUE_WAITERS = 0
 
 for directory in (OUTPUT_DIR, LOG_DIR):
     directory.mkdir(parents=True, exist_ok=True)
@@ -53,6 +61,75 @@ if not logger.handlers:
     logger.addHandler(handler)
 
 app = FastAPI(title=APP_NAME, version=APP_VERSION, description=APP_DESCRIPTION)
+
+
+@asynccontextmanager
+async def _processing_slot(request_id: str, kind: str):
+    """Limita procesamiento pesado y acota cuánto espera una solicitud."""
+    global PROCESS_QUEUE_WAITERS
+    queued_at = time.perf_counter()
+    queued = PROCESSING_SLOTS.locked()
+    if queued and PROCESS_QUEUE_WAITERS >= MAX_QUEUED_PROCESSES:
+        logger.warning(
+            "request_id=%s processing_queue_full kind=%s max_queued=%d",
+            request_id, kind, MAX_QUEUED_PROCESSES,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="Hay demasiadas solicitudes pendientes. Tu solicitud no se procesó; vuelve a intentarlo en un momento.",
+            headers={"Retry-After": "30"},
+        )
+    if queued:
+        PROCESS_QUEUE_WAITERS += 1
+    try:
+        if queued:
+            await asyncio.wait_for(
+                PROCESSING_SLOTS.acquire(),
+                timeout=PROCESS_QUEUE_TIMEOUT_SECONDS,
+            )
+        else:
+            await PROCESSING_SLOTS.acquire()
+    except asyncio.TimeoutError:
+        waited_ms = int((time.perf_counter() - queued_at) * 1000)
+        logger.warning(
+            "request_id=%s processing_queue_timeout kind=%s waited_ms=%d",
+            request_id, kind, waited_ms,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail="El servidor sigue ocupado. Tu solicitud no se procesó; vuelve a intentarlo en un momento.",
+            headers={"Retry-After": "30"},
+        ) from None
+    finally:
+        if queued:
+            PROCESS_QUEUE_WAITERS -= 1
+
+    waited_ms = int((time.perf_counter() - queued_at) * 1000)
+    logger.info(
+        "request_id=%s processing_slot_acquired kind=%s waited_ms=%d",
+        request_id, kind, waited_ms,
+    )
+    try:
+        yield
+    finally:
+        PROCESSING_SLOTS.release()
+
+
+async def _close_form(form, request_id: str) -> None:
+    try:
+        await form.close()
+    except Exception:
+        logger.exception("request_id=%s upload_form_close_failed", request_id)
+
+
+def _remove_report_artifacts(request_id: str, *paths: Path | None) -> None:
+    for path in paths:
+        if path is None:
+            continue
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            logger.exception("request_id=%s report_cleanup_failed path=%s", request_id, path.name)
 
 
 class RequestBodyLimitMiddleware:
@@ -253,56 +330,64 @@ async def process(request: Request):
     request_id = request.state.request_id
     started = time.perf_counter()
     destination: Path | None = None
+    temporary: Path | None = None
     logger.info("request_id=%s processing_started kind=afluencia", request_id)
     try:
-        form = await request.form()
-        brand = str(form.get("brand", "mg")).strip().lower()
-        if brand not in {"mg", "jetour"}:
-            raise HTTPException(status_code=422, detail="La marca seleccionada no es válida.")
-        documentos = _parse_agencies(form)
-        uploads = []
-        selected_documents = []
-        for documento in documentos:
-            agency_id = documento["agency_id"]
-            files = {
-                ARCHIVO_FUENTES: _upload_from_form(form, f"fuentes_{agency_id}"),
-                ARCHIVO_CITAS: _upload_from_form(form, f"citas_{agency_id}"),
-                ARCHIVO_DEMOS: _upload_from_form(form, f"demos_{agency_id}"),
-            }
-            selected_files = list(files.values())
-            # Procesar solo agencias con el paquete completo; agencias vacías o
-            # parcialmente cargadas no intervienen en este reporte.
-            if _tiene_carga_completa(selected_files):
-                uploads.extend(selected_files)
-                selected_documents.append({**documento, **files})
+        async with _processing_slot(request_id, "afluencia"):
+            form = await request.form()
+            try:
+                brand = str(form.get("brand", "mg")).strip().lower()
+                if brand not in {"mg", "jetour"}:
+                    raise HTTPException(status_code=422, detail="La marca seleccionada no es válida.")
+                documentos = _parse_agencies(form)
+                uploads = []
+                selected_documents = []
+                for documento in documentos:
+                    agency_id = documento["agency_id"]
+                    files = {
+                        ARCHIVO_FUENTES: _upload_from_form(form, f"fuentes_{agency_id}"),
+                        ARCHIVO_CITAS: _upload_from_form(form, f"citas_{agency_id}"),
+                        ARCHIVO_DEMOS: _upload_from_form(form, f"demos_{agency_id}"),
+                    }
+                    selected_files = list(files.values())
+                    # Procesar solo agencias con el paquete completo; agencias vacías o
+                    # parcialmente cargadas no intervienen en este reporte.
+                    if _tiene_carga_completa(selected_files):
+                        uploads.extend(selected_files)
+                        selected_documents.append({**documento, **files})
 
-        if not selected_documents:
-            raise HTTPException(status_code=422, detail="Seleccione los tres archivos de al menos una agencia.")
-        _validate_uploads(uploads)
-        resultado = procesar(selected_documents)
-        now = datetime.now()
-        filename = f"reporte_afluencia_{now:%Y%m%d_%H%M%S}_{uuid.uuid4().hex}.xlsx"
-        report_dir = OUTPUT_DIR / f"{now:%Y}" / f"{now:%m}"
-        destination = report_dir / filename
-        exportar_excel(resultado["tabla_final"], resultado, destination, brand=brand)
-        logger.info("request_id=%s processing_completed duration_ms=%d report=%s", request_id, int((time.perf_counter() - started) * 1000), filename)
-        return {
-            "success": True,
-            "message": "Procesamiento finalizado correctamente.",
-            "excel_ready": True,
-            "download_url": f"/download/{now:%Y}/{now:%m}/{filename}",
-            "dashboard": resultado.get("dashboard", []),
-        }
+                if not selected_documents:
+                    raise HTTPException(status_code=422, detail="Seleccione los tres archivos de al menos una agencia.")
+                _validate_uploads(uploads)
+                resultado = await run_in_threadpool(procesar, selected_documents)
+                now = datetime.now()
+                filename = f"reporte_afluencia_{now:%Y%m%d_%H%M%S}_{uuid.uuid4().hex}.xlsx"
+                report_dir = OUTPUT_DIR / f"{now:%Y}" / f"{now:%m}"
+                destination = report_dir / filename
+                temporary = report_dir / f".{filename}.partial.xlsx"
+                await run_in_threadpool(
+                    exportar_excel, resultado["tabla_final"], resultado, temporary, brand
+                )
+                os.replace(temporary, destination)
+                logger.info("request_id=%s processing_completed duration_ms=%d report=%s", request_id, int((time.perf_counter() - started) * 1000), filename)
+                return {
+                    "success": True,
+                    "message": "Procesamiento finalizado correctamente.",
+                    "excel_ready": True,
+                    "download_url": f"/download/{now:%Y}/{now:%m}/{filename}",
+                    "dashboard": resultado.get("dashboard", []),
+                }
+            finally:
+                await _close_form(form, request_id)
     except HTTPException:
+        _remove_report_artifacts(request_id, temporary, destination)
         raise
     except ValueError:
-        if destination:
-            destination.unlink(missing_ok=True)
+        _remove_report_artifacts(request_id, temporary, destination)
         logger.exception("request_id=%s processing_failed kind=afluencia", request_id)
         raise HTTPException(status_code=422, detail="No fue posible procesar los archivos. Revisa que correspondan al formato esperado.") from None
     except Exception:
-        if destination:
-            destination.unlink(missing_ok=True)
+        _remove_report_artifacts(request_id, temporary, destination)
         logger.exception("request_id=%s processing_failed kind=afluencia", request_id)
         raise HTTPException(status_code=500, detail="No fue posible procesar los archivos. Intenta nuevamente o contacta al administrador.") from None
 
@@ -313,19 +398,23 @@ async def process_performance(request: Request):
     started = time.perf_counter()
     logger.info("request_id=%s processing_started kind=performance", request_id)
     try:
-        form = await request.form()
-        agencies = _parse_agencies(form)
-        documents = []
-        for agency in agencies:
-            upload = _upload_from_form(form, f"performance_{agency['agency_id']}")
-            if upload:
-                documents.append({"archivo": upload, "agencia": agency["agencia"]})
-        if not documents:
-            raise HTTPException(status_code=422, detail="Seleccione al menos un archivo de Performance.")
-        _validate_uploads([documento["archivo"] for documento in documents])
-        result = procesar_performance(documents)
-        logger.info("request_id=%s processing_completed kind=performance duration_ms=%d", request_id, int((time.perf_counter() - started) * 1000))
-        return {"success": True, **result}
+        async with _processing_slot(request_id, "performance"):
+            form = await request.form()
+            try:
+                agencies = _parse_agencies(form)
+                documents = []
+                for agency in agencies:
+                    upload = _upload_from_form(form, f"performance_{agency['agency_id']}")
+                    if upload:
+                        documents.append({"archivo": upload, "agencia": agency["agencia"]})
+                if not documents:
+                    raise HTTPException(status_code=422, detail="Seleccione al menos un archivo de Performance.")
+                _validate_uploads([documento["archivo"] for documento in documents])
+                result = await run_in_threadpool(procesar_performance, documents)
+                logger.info("request_id=%s processing_completed duration_ms=%d", request_id, int((time.perf_counter() - started) * 1000))
+                return {"success": True, **result}
+            finally:
+                await _close_form(form, request_id)
     except HTTPException:
         raise
     except ValueError:

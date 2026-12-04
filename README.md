@@ -76,8 +76,11 @@ Las carpetas predeterminadas son `output/reportes/` y `logs/`, relativas a la ra
 | `RDA_REPORTS_DIR` | `<proyecto>/output/reportes` | Archivo histórico de reportes finales |
 | `RDA_LOG_DIR` | `<proyecto>/logs` | Logs rotativos del backend |
 | `RDA_MAX_UPLOAD_MB` | `25` | Máximo por archivo; máximo total por solicitud = 36 veces este valor (12 agencias × 3 archivos) |
+| `RDA_MAX_CONCURRENT_PROCESSES` | `2` | Máximo de solicitudes pesadas procesadas a la vez por instancia |
+| `RDA_MAX_QUEUED_PROCESSES` | `10` | Máximo de solicitudes adicionales esperando turno |
+| `RDA_PROCESS_QUEUE_TIMEOUT_SECONDS` | `180` | Máximo que una solicitud espera un turno; al vencer, responde HTTP 503 con `Retry-After` |
 
-Se aceptan `.xlsx` y `.xls`; se valida extensión, firma y tamaño en el backend. El límite total de la solicitud también se aplica durante la recepción, incluso si el cliente no envía `Content-Length`. Los archivos de entrada permanecen ligados a la solicitud y FastAPI los cierra al finalizar. Los reportes finales se conservan; planifica respaldo y retención en el servidor.
+Se aceptan `.xlsx` y `.xls`; se valida extensión, firma y tamaño en el backend. El límite total de la solicitud también se aplica durante la recepción, incluso si el cliente no envía `Content-Length`. Las solicitudes pesadas de Afluencia y Performance comparten un límite de concurrencia: las adicionales esperan turno hasta el máximo de cola y tiempo configurados. Si se llena la cola o vence la espera, el servidor responde HTTP 503 con `Retry-After`, sin iniciar esa solicitud. El análisis Excel se ejecuta fuera del hilo del servidor web, para que la interfaz y las descargas sigan respondiendo. Cada instancia aplica sus propios límites; con varios workers o réplicas, la concurrencia y la cola totales son los límites multiplicados por el número de procesos. Por eso la configuración de servidor incluida mantiene un worker. Los archivos de entrada se cierran al finalizar cada solicitud y los reportes se publican cuando el Excel ya quedó completo. Los reportes finales se conservan; planifica respaldo y retención en el servidor.
 
 ## Instalación en Windows Server
 

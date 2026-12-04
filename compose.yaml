@@ -11,6 +11,9 @@ services:
       RDA_REPORTS_DIR: /app/output/reportes
       RDA_LOG_DIR: /app/logs
       RDA_MAX_UPLOAD_MB: ${RDA_MAX_UPLOAD_MB:-25}
+      RDA_MAX_CONCURRENT_PROCESSES: ${RDA_MAX_CONCURRENT_PROCESSES:-2}
+      RDA_MAX_QUEUED_PROCESSES: ${RDA_MAX_QUEUED_PROCESSES:-10}
+      RDA_PROCESS_QUEUE_TIMEOUT_SECONDS: ${RDA_PROCESS_QUEUE_TIMEOUT_SECONDS:-180}
     volumes:
       - ./output:/app/output
       - ./logs:/app/logs
