@@ -123,12 +123,23 @@ def _crear_hoja_detalle(libro, nombre_hoja, dataframe) -> None:
         )
 
 
-def exportar_excel(tabla, datos, destino: Path) -> Path:
+def obtener_plantilla(brand: str = "mg") -> Path:
+    """Devuelve la plantilla de reporte de la marca seleccionada."""
+    raiz_proyecto = Path(__file__).resolve().parent.parent
+    plantillas = {"mg": "template MG.xlsx", "jetour": "template JETOUR.xlsx"}
+    try:
+        ruta_template = raiz_proyecto / "templates" / plantillas[brand.lower()]
+    except KeyError as error:
+        raise ValueError("La marca seleccionada no tiene una plantilla de reporte.") from error
+    if not ruta_template.is_file():
+        raise FileNotFoundError(f"No se encontró la plantilla de reporte para {brand}.")
+    return ruta_template
+
+
+def exportar_excel(tabla, datos, destino: Path, brand: str = "mg") -> Path:
     """Rellena el template de reporte agrupando asesores por gerente."""
 
-    raiz_proyecto = Path(__file__).resolve().parent.parent
-    ruta_template = raiz_proyecto / "templates" / "template.xlsx"
-
+    ruta_template = obtener_plantilla(brand)
     libro = load_workbook(ruta_template)
     hoja = libro[HOJA_REPORTE]
 

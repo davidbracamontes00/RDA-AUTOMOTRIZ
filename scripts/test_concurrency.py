@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import io
+import json
+import re
 import tempfile
 import zipfile
 from pathlib import Path
@@ -37,6 +39,7 @@ def create_sample_files(directory: Path, marker: str) -> dict[str, Path]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--url", default="http://127.0.0.1:8000", help="RDA Sales base URL")
+    parser.add_argument("--brand", choices=("mg", "jetour"), default="mg", help="Brand template to exercise")
     parser.add_argument(
         "--file", action="append", metavar="FIELD=PATH",
         help="Repeat for fields such as fuentes_1, citas_1, demos_1.",
@@ -47,10 +50,7 @@ def main() -> None:
     for item in args.file or []:
         field, separator, raw_path = item.partition("=")
         path = Path(raw_path)
-        if not separator or field not in {
-            "fuentes_1", "citas_1", "demos_1", "fuentes_2", "citas_2", "demos_2",
-            "fuentes_3", "citas_3", "demos_3",
-        } or not path.is_file():
+        if not separator or not re.fullmatch(r"(?:fuentes|citas|demos)_[1-9]\d*", field) or not path.is_file():
             parser.error(f"Archivo inválido: {item}")
         files[field] = path
     if args.sample and files:
@@ -69,21 +69,35 @@ def main() -> None:
                 directory.mkdir()
                 batches.append(create_sample_files(directory, marker))
                 markers.append(marker)
-            run_requests(args.url, batches, markers)
+            run_requests(args.url, batches, markers, brand=args.brand)
         return
     if not files:
         parser.error("Especifica --sample o al menos un --file FIELD=PATH.")
 
-    run_requests(args.url, [files] * 5)
+    run_requests(args.url, [files] * 5, brand=args.brand)
 
 
-def run_requests(base_url: str, batches: list[dict[str, Path]], markers: list[str] | None = None) -> None:
+def run_requests(base_url: str, batches: list[dict[str, Path]], markers: list[str] | None = None, brand: str = "mg") -> None:
     def submit(index: int) -> tuple[str, bytes]:
         with requests.Session() as session:
             files = batches[index - 1]
+            agency_ids = sorted({int(field.rsplit("_", 1)[1]) for field in files})
+            agencies = [
+                {
+                    "id": agency_id,
+                    "nombre": f"Agencia {agency_id}",
+                    "gerentes": [{"nombre": f"Gerente {agency_id}", "inicial": "A"}],
+                }
+                for agency_id in agency_ids
+            ]
             opened = {key: (path.name, path.open("rb"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet") for key, path in files.items()}
             try:
-                response = session.post(f"{base_url.rstrip('/')}/process", files=opened, timeout=300)
+                response = session.post(
+                    f"{base_url.rstrip('/')}/process",
+                    data={"brand": brand, "agencies": json.dumps(agencies)},
+                    files=opened,
+                    timeout=300,
+                )
             finally:
                 for _, handle, _ in opened.values():
                     handle.close()

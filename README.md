@@ -1,6 +1,16 @@
-# RDA Sales u
+# RDA Sales
 
 Aplicación FastAPI para procesar reportes Excel de afluencia y Performance. La lógica de clasificación y cálculo existente se conserva. Cada ejecución de afluencia guarda un reporte independiente, y la URL de descarga de la respuesta apunta únicamente a ese reporte.
+
+## Marcas, agencias y gerentes
+
+La interfaz incluye las marcas **MG** y **Jetour** en el menú lateral. Cada marca conserva su propia configuración en el navegador; puedes agregar o quitar agencias y gerentes sin modificar código.
+
+- Cada gerente se configura con su nombre y una inicial única dentro de la agencia.
+- Si una agencia tiene un solo gerente, todos los asesores se asignan a esa persona, aunque su inicial no coincida. Si hay varios, se usa la inicial del asesor; si no coincide, aparece como **Sin gerente**.
+- Los cambios de agencias y gerentes se guardan automáticamente en el almacenamiento local del navegador y se conservan al volver a abrir la aplicación en ese mismo navegador/perfil.
+- Para procesar afluencia, una agencia seleccionada debe incluir Fuentes, Citas y Demos. Las agencias sin archivos no se incluyen en el reporte.
+- La configuración del navegador no sustituye un respaldo administrativo; usa **Restablecer marca** para volver a los valores iniciales.
 
 ## Ejecución local
 
@@ -22,6 +32,41 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 
 No utilices `--reload` en el servicio de producción.
 
+## Ejecución con Docker
+
+Docker ejecuta la misma aplicación con Python y todas sus dependencias dentro de un contenedor. Los reportes y logs permanecen en las carpetas locales `output/` y `logs/`, por lo que no se pierden al actualizar o recrear el contenedor.
+
+1. Instala y abre Docker Desktop. En Windows se recomienda usar contenedores Linux y el backend WSL 2.
+2. Copia `.env.example` a `.env` si necesitas cambiar el puerto o el límite de carga:
+
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+
+3. Desde la raíz del proyecto, construye e inicia el servicio:
+
+   ```powershell
+   docker compose up --build -d
+   ```
+
+4. Abre `http://localhost:8000` y comprueba el estado en `http://localhost:8000/health`.
+
+Comandos cotidianos:
+
+```powershell
+# Ver el estado y los logs del contenedor.
+docker compose ps
+docker compose logs --follow
+
+# Detener el servicio sin borrar reportes ni logs.
+docker compose down
+
+# Actualizar el código y reconstruir la imagen.
+docker compose up --build -d
+```
+
+No uses `docker compose down --volumes`: los datos del proyecto se guardan como carpetas del equipo anfitrión, pero esa opción puede eliminar volúmenes adicionales si se añaden en el futuro. Para exponer el sistema a otros usuarios, publica el puerto únicamente en una red autorizada y coloca un proxy HTTPS corporativo delante del contenedor.
+
 ## Rutas de datos y límites
 
 Las carpetas predeterminadas son `output/reportes/` y `logs/`, relativas a la raíz del proyecto. Pueden cambiarse con variables de entorno:
@@ -30,9 +75,18 @@ Las carpetas predeterminadas son `output/reportes/` y `logs/`, relativas a la ra
 |---|---|---|
 | `RDA_REPORTS_DIR` | `<proyecto>/output/reportes` | Archivo histórico de reportes finales |
 | `RDA_LOG_DIR` | `<proyecto>/logs` | Logs rotativos del backend |
-| `RDA_MAX_UPLOAD_MB` | `25` | Máximo por archivo; máximo total por solicitud = cuatro veces este valor |
+| `RDA_MAX_UPLOAD_MB` | `25` | Máximo por archivo; máximo total por solicitud = 36 veces este valor (12 agencias × 3 archivos) |
+| `RDA_MAX_CONCURRENT_PROCESSES` | `2` | Máximo de solicitudes pesadas procesadas a la vez por instancia |
+| `RDA_MAX_QUEUED_PROCESSES` | `10` | Máximo de solicitudes adicionales esperando turno |
+| `RDA_PROCESS_QUEUE_TIMEOUT_SECONDS` | `180` | Máximo que una solicitud espera un turno; al vencer, responde HTTP 503 con `Retry-After` |
 
-Se aceptan `.xlsx` y `.xls`; se valida extensión, firma y tamaño en el backend. Los archivos de entrada permanecen ligados a la solicitud y FastAPI los cierra al finalizar. Los reportes finales se conservan; planifica respaldo y retención en el servidor.
+Se aceptan `.xlsx` y `.xls`; se valida extensión, firma y tamaño en el backend. El límite total de la solicitud también se aplica durante la recepción, incluso si el cliente no envía `Content-Length`. Las solicitudes pesadas de Afluencia y Performance comparten un límite de concurrencia: las adicionales esperan turno hasta el máximo de cola y tiempo configurados. Si se llena la cola o vence la espera, el servidor responde HTTP 503 con `Retry-After`, sin iniciar esa solicitud. El análisis Excel se ejecuta fuera del hilo del servidor web, para que la interfaz y las descargas sigan respondiendo. Cada instancia aplica sus propios límites; con varios workers o réplicas, la concurrencia y la cola totales son los límites multiplicados por el número de procesos. Por eso la configuración de servidor incluida mantiene un worker. Los archivos de entrada se cierran al finalizar cada solicitud y los reportes se publican cuando el Excel ya quedó completo. Los reportes finales se conservan; planifica respaldo y retención en el servidor.
+
+## Solicitudes simultáneas
+
+La pestaña muestra el estado mientras espera y recibe el resultado; puedes dejarla abierta durante el proceso. Para evitar que varias cargas pesadas saturen el servidor, Afluencia y Performance comparten un límite de procesamiento. Con los valores predeterminados, RDA procesa hasta dos solicitudes a la vez y deja hasta diez en espera, durante un máximo de 180 segundos. Si la cola se llena o se vence ese plazo, devuelve **HTTP 503** y recomienda volver a intentar en 30 segundos; esa solicitud no se procesa y la interfaz no la reenvía automáticamente.
+
+Cada envío genera su propio resultado y el enlace se entrega cuando el archivo Excel ya está completo. Si el servidor devuelve un error, la interfaz muestra el folio de solicitud para buscarlo en `logs/rda_sales.log`. Si cambias los valores de concurrencia, cola o espera, ajústalos tanto en `.env` como en la configuración del servidor.
 
 ## Instalación en Windows Server
 

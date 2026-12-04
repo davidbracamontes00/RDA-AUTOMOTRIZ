@@ -1,0 +1,30 @@
+services:
+  rda-sales:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: rda-sales:5.0
+    container_name: rda-sales
+    ports:
+      - "${RDA_PORT:-8000}:8000"
+    environment:
+      RDA_REPORTS_DIR: /app/output/reportes
+      RDA_LOG_DIR: /app/logs
+      RDA_MAX_UPLOAD_MB: ${RDA_MAX_UPLOAD_MB:-25}
+      RDA_MAX_CONCURRENT_PROCESSES: ${RDA_MAX_CONCURRENT_PROCESSES:-2}
+      RDA_MAX_QUEUED_PROCESSES: ${RDA_MAX_QUEUED_PROCESSES:-10}
+      RDA_PROCESS_QUEUE_TIMEOUT_SECONDS: ${RDA_PROCESS_QUEUE_TIMEOUT_SECONDS:-180}
+    volumes:
+      - ./output:/app/output
+      - ./logs:/app/logs
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
