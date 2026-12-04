@@ -82,6 +82,12 @@ Las carpetas predeterminadas son `output/reportes/` y `logs/`, relativas a la ra
 
 Se aceptan `.xlsx` y `.xls`; se valida extensión, firma y tamaño en el backend. El límite total de la solicitud también se aplica durante la recepción, incluso si el cliente no envía `Content-Length`. Las solicitudes pesadas de Afluencia y Performance comparten un límite de concurrencia: las adicionales esperan turno hasta el máximo de cola y tiempo configurados. Si se llena la cola o vence la espera, el servidor responde HTTP 503 con `Retry-After`, sin iniciar esa solicitud. El análisis Excel se ejecuta fuera del hilo del servidor web, para que la interfaz y las descargas sigan respondiendo. Cada instancia aplica sus propios límites; con varios workers o réplicas, la concurrencia y la cola totales son los límites multiplicados por el número de procesos. Por eso la configuración de servidor incluida mantiene un worker. Los archivos de entrada se cierran al finalizar cada solicitud y los reportes se publican cuando el Excel ya quedó completo. Los reportes finales se conservan; planifica respaldo y retención en el servidor.
 
+## Solicitudes simultáneas
+
+La pestaña muestra el estado mientras espera y recibe el resultado; puedes dejarla abierta durante el proceso. Para evitar que varias cargas pesadas saturen el servidor, Afluencia y Performance comparten un límite de procesamiento. Con los valores predeterminados, RDA procesa hasta dos solicitudes a la vez y deja hasta diez en espera, durante un máximo de 180 segundos. Si la cola se llena o se vence ese plazo, devuelve **HTTP 503** y recomienda volver a intentar en 30 segundos; esa solicitud no se procesa y la interfaz no la reenvía automáticamente.
+
+Cada envío genera su propio resultado y el enlace se entrega cuando el archivo Excel ya está completo. Si el servidor devuelve un error, la interfaz muestra el folio de solicitud para buscarlo en `logs/rda_sales.log`. Si cambias los valores de concurrencia, cola o espera, ajústalos tanto en `.env` como en la configuración del servidor.
+
 ## Instalación en Windows Server
 
 Usa una cuenta de servicio dedicada y limita permisos: lectura/ejecución del proyecto y escritura únicamente en las carpetas de reportes y logs. No ejecutes el servicio como administrador.
